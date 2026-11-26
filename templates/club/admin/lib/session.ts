@@ -28,9 +28,9 @@ export async function getSession(): Promise<SessionPayload | null> {
 export async function requireSession(): Promise<SessionPayload | null> {
   const session = await getSession()
   if (!session) return null
-  // Confirm user still exists and belongs to this org
+  // Confirm user still exists and belongs to this org, and org is active
   const user = await prisma.user.findFirst({
-    where: { id: session.userId, organizationId: ORG_ID },
+    where: { id: session.userId, organizationId: ORG_ID, organization: { isActive: true } },
   })
   if (!user) return null
   return session
