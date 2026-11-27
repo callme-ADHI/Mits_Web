@@ -5,24 +5,29 @@ import type { NextRequest } from 'next/server'
 // JWT_SECRET is read directly here (not from lib/env) because middleware
 // runs in the Edge runtime. If the secret is missing, we treat all
 // sessions as invalid (fail closed) rather than throwing.
+interface VerifyResult {
+  valid: boolean
+  mustChangePassword?: boolean
+}
+
 async function verifyJwt(
   token: string,
   secret: string | undefined,
   orgId: string | undefined
-): Promise<boolean> {
-  if (!secret || secret.length < 32) return false
-  if (!orgId) return false
+): Promise<VerifyResult> {
+  if (!secret || secret.length < 32) return { valid: false }
+  if (!orgId) return { valid: false }
   try {
     const parts = token.split('.')
-    if (parts.length !== 3) return false
+    if (parts.length !== 3) return { valid: false }
     const [headerB64, payloadB64, signatureB64] = parts
 
     const payload = JSON.parse(
       atob(payloadB64.replace(/-/g, '+').replace(/_/g, '/'))
     )
-    if (payload.exp && Date.now() >= payload.exp * 1000) return false
+    if (payload.exp && Date.now() >= payload.exp * 1000) return { valid: false }
     // Enforce org claim
-    if (payload.orgId !== orgId) return false
+    if (payload.orgId !== orgId) return { valid: false }
 
     const encoder = new TextEncoder()
     const data = encoder.encode(`${headerB64}.${payloadB64}`)
@@ -41,9 +46,11 @@ async function verifyJwt(
       ['verify']
     )
 
-    return await crypto.subtle.verify('HMAC', key, sigBytes, data)
+    const isValid = await crypto.subtle.verify('HMAC', key, sigBytes, data)
+    if (!isValid) return { valid: false }
+    return { valid: true, mustChangePassword: !!payload.mustChangePassword }
   } catch {
-    return false
+    return { valid: false }
   }
 }
 
@@ -61,12 +68,30 @@ export async function middleware(req: NextRequest) {
     return NextResponse.redirect(new URL('/login', req.url))
   }
 
-  const isValid = await verifyJwt(token, secret, orgId)
-  if (!isValid) {
+  const result = await verifyJwt(token, secret, orgId)
+  if (!result.valid) {
     if (isApi) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
     return NextResponse.redirect(new URL('/login', req.url))
+  }
+
+  if (result.mustChangePassword) {
+    const pathname = req.nextUrl.pathname
+    const isSettings = pathname === '/settings' || pathname.startsWith('/settings/')
+    const isAllowedApi =
+      pathname === '/api/auth/change-password' ||
+      pathname === '/api/auth/logout'
+
+    if (!isSettings && !isAllowedApi) {
+      if (isApi) {
+        return NextResponse.json(
+          { error: 'Password change required' },
+          { status: 403 }
+        )
+      }
+      return NextResponse.redirect(new URL('/settings', req.url))
+    }
   }
 
   return NextResponse.next()

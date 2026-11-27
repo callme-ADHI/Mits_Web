@@ -11,10 +11,13 @@ import { askUntilValid } from '../lib/prompt'
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
+const DEFAULT_ADMIN_PASSWORD = 'Admin@1234'
+
 export interface CreateFlags {
   email?: string
   primary?: string
   secondary?: string
+  password?: string
   install?: boolean
 }
 
@@ -61,6 +64,8 @@ export async function createCommand(type: string, name: string, flags: CreateFla
   let adminEmail = ''
   let primaryColor = '#E10600'
   let secondaryColor = '#141414'
+  let adminPassword = DEFAULT_ADMIN_PASSWORD
+  let usedDefaultPassword = true
 
   let rl: readline.Interface | null = null
   let lineIterator: AsyncIterableIterator<string> | null = null
@@ -146,6 +151,39 @@ export async function createCommand(type: string, name: string, flags: CreateFla
       )
       if (ans) secondaryColor = ans
     }
+
+    // 4. Admin password
+    if (flags.password !== undefined) {
+      const p = flags.password.trim()
+      if (p.length > 0) {
+        if (p.length < 8 || p.length > 100) {
+          throw new CliError('Admin password must be between 8 and 100 characters.')
+        }
+        adminPassword = p
+        usedDefaultPassword = false
+      } else {
+        // empty flag -> default
+        adminPassword = DEFAULT_ADMIN_PASSWORD
+        usedDefaultPassword = true
+      }
+    } else {
+      const ans = await askUntilValid(
+        ask,
+        'Admin password (leave blank to use the default): ',
+        (val) => {
+          if (!val) return null // default
+          const trimmed = val.trim()
+          if (trimmed.length < 8 || trimmed.length > 100) {
+            return 'Password must be between 8 and 100 characters'
+          }
+          return null
+        }
+      )
+      if (ans && ans.trim().length > 0) {
+        adminPassword = ans.trim()
+        usedDefaultPassword = false
+      }
+    }
   } finally {
     if (rl) {
       (rl as readline.Interface).close()
@@ -154,13 +192,15 @@ export async function createCommand(type: string, name: string, flags: CreateFla
   }
 
   console.log('\nCreating organization record...')
-  const { organizationId, tempPassword } = await createOrganizationRecord({
+  const { organizationId, password, usedDefault } = await createOrganizationRecord({
     name: trimmedName,
     slug,
     type: type as 'club' | 'department',
     primaryColor,
     secondaryColor,
     adminEmail,
+    adminPassword,
+    usedDefault: usedDefaultPassword,
   })
 
   try {
@@ -190,12 +230,23 @@ export async function createCommand(type: string, name: string, flags: CreateFla
 
   await prisma.$disconnect()
 
+  let passwordBlock = ''
+  if (usedDefault) {
+    passwordBlock = `  Admin login:
+    email:    ${adminEmail}
+    password: ${password}
+
+  ⚠ No password was entered — the admin account was created with the default password Admin@1234. This MUST be changed on first login.`
+  } else {
+    passwordBlock = `  Admin login:
+    email:    ${adminEmail}
+    password: ${password}   (save this now — it will not be shown again)`
+  }
+
   console.log(`
 ✓ ${trimmedName} created at ./${slug}
 
-  Admin login:
-    email:    ${adminEmail}
-    password: ${tempPassword}   (save this now — it will not be shown again)
+${passwordBlock}
 
   Next step:
     cd ${slug} && npm run dev

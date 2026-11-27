@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import bcrypt from 'bcrypt'
 import { prisma } from '@/lib/prisma'
-import { requireSession } from '@/lib/session'
+import { requireSession, signSession } from '@/lib/session'
 import { logActivity } from '@/lib/activityLog'
 import { ORG_ID } from '@/lib/env'
 import { readJson, validationError, unauthorized, handleDbError } from '@/lib/http'
@@ -40,7 +40,7 @@ export async function POST(req: Request) {
 
     await prisma.user.update({
       where: { id: user.id },
-      data: { passwordHash: newHash },
+      data: { passwordHash: newHash, mustChangePassword: false },
     })
 
     await logActivity(
@@ -50,7 +50,16 @@ export async function POST(req: Request) {
       `Admin password updated for ${user.email}`
     )
 
-    return NextResponse.json({ success: true, message: 'Password updated successfully' })
+    const token = signSession(user.id, false)
+    const response = NextResponse.json({ success: true, message: 'Password updated successfully' })
+    response.cookies.set('mits_session', token, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      maxAge: 60 * 60 * 8,
+      path: '/',
+    })
+    return response
   } catch (err) {
     return handleDbError(err)
   }

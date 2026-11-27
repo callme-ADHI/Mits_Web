@@ -24,6 +24,7 @@ Options for 'create':
   --email <email>            Admin user email (skips prompt)
   --primary <hex>            Primary brand color in #RRGGBB format (skips prompt)
   --secondary <hex>          Secondary brand color in #RRGGBB format (skips prompt)
+  --password <password>      Admin user password (skips prompt)
   --no-install               Skip automatic npm install in generated folders
 
 Options for 'remove':
@@ -72,6 +73,8 @@ async function main() {
           flags.primary = rawArgs[++i]
         } else if (arg === '--secondary' && i + 1 < rawArgs.length) {
           flags.secondary = rawArgs[++i]
+        } else if (arg === '--password' && i + 1 < rawArgs.length) {
+          flags.password = rawArgs[++i]
         } else if (arg === '--no-install') {
           flags.install = false
         } else if (arg.startsWith('--')) {

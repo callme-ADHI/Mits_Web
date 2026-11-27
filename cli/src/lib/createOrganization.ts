@@ -1,5 +1,4 @@
 import bcrypt from 'bcrypt'
-import { randomBytes } from 'crypto'
 import { prisma } from './db'
 
 export async function createOrganizationRecord(opts: {
@@ -9,9 +8,10 @@ export async function createOrganizationRecord(opts: {
   primaryColor: string
   secondaryColor: string
   adminEmail: string
+  adminPassword: string
+  usedDefault: boolean
 }) {
-  const tempPassword = randomBytes(6).toString('hex')
-  const passwordHash = await bcrypt.hash(tempPassword, 10)
+  const passwordHash = await bcrypt.hash(opts.adminPassword, 10)
   const normalizedEmail = opts.adminEmail.trim().toLowerCase()
 
   const org = await prisma.$transaction(async (tx) => {
@@ -30,10 +30,11 @@ export async function createOrganizationRecord(opts: {
         email: normalizedEmail,
         passwordHash,
         organizationId: created.id,
+        mustChangePassword: opts.usedDefault,
       },
     })
     return created
   })
 
-  return { organizationId: org.id, tempPassword }
+  return { organizationId: org.id, password: opts.adminPassword, usedDefault: opts.usedDefault }
 }

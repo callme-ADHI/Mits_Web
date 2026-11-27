@@ -50,6 +50,7 @@ model User {
   passwordHash   String
   role           String       @default("org_admin")
   isSuperAdmin   Boolean      @default(false)
+  mustChangePassword Boolean  @default(false)
   organizationId String
   organization   Organization @relation(fields: [organizationId], references: [id])
   createdAt      DateTime     @default(now())

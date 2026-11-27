@@ -37,7 +37,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Invalid credentials' }, { status: 401 })
   }
 
-  const token = signSession(user.id)
+  const token = signSession(user.id, user.mustChangePassword)
 
   const response = NextResponse.json({ name: user.name })
   response.cookies.set('mits_session', token, {
