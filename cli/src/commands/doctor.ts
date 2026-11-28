@@ -36,6 +36,7 @@ export async function doctorCommand() {
     path.join(rootDir, 'templates/club/database/schema.prisma'),
     path.join(rootDir, 'templates/club/client/prisma/schema.prisma'),
     path.join(rootDir, 'templates/club/admin/prisma/schema.prisma'),
+    path.join(rootDir, 'dbview/prisma/schema.prisma'),
   ]
 
   const existingSchemas = schemaCandidates.filter((p) => fs.existsSync(p))

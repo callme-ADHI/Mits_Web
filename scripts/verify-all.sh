@@ -5,6 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="$ROOT_DIR/cli/bin:$HOME/.local/bin:$PATH"
 
 DB_CONN="postgresql://mits_user:choose-a-strong-password@localhost:5432/mits_robotics"
+DB_READONLY_CONN="postgresql://mits_readonly:readonly-secret-password-123@localhost:5432/mits_robotics"
 TEMP_DIR="/tmp/mits-verify-$$"
 
 PASSED_COUNT=0
@@ -15,11 +16,12 @@ PID_A_CLIENT=""
 PID_A_ADMIN=""
 PID_B_CLIENT=""
 PID_B_ADMIN=""
+PID_DBVIEW=""
 
 cleanup() {
   echo ""
   echo "--- Running Cleanup Routine ---"
-  for pid in "$PID_A_CLIENT" "$PID_A_ADMIN" "$PID_B_CLIENT" "$PID_B_ADMIN"; do
+  for pid in "$PID_A_CLIENT" "$PID_A_ADMIN" "$PID_B_CLIENT" "$PID_B_ADMIN" "$PID_DBVIEW"; do
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
       echo "Stopping server PID $pid..."
       kill -TERM "$pid" 2>/dev/null || true
@@ -244,9 +246,9 @@ else
 fi
 
 # -------------------------------------------------------------
-# V12. Concurrent dev servers on custom ports (3010, 3011, 3012, 3013)
+# V12. Concurrent dev servers on custom ports (3010, 3011, 3012, 3013, 3014)
 # -------------------------------------------------------------
-echo -e "\n>>> Testing V12: Starting 4 concurrent dev servers on custom ports..."
+echo -e "\n>>> Testing V12: Starting 5 concurrent dev servers on custom ports..."
 
 PORT=3010 npm --prefix "$DIR_A/client" run dev -- -p 3010 > "$TEMP_DIR/a_client.log" 2>&1 &
 PID_A_CLIENT=$!
@@ -258,13 +260,17 @@ PID_B_CLIENT=$!
 PORT=3013 npm --prefix "$DIR_B/admin" run dev -- -p 3013 > "$TEMP_DIR/b_admin.log" 2>&1 &
 PID_B_ADMIN=$!
 
+PORT=3014 npm --prefix "$ROOT_DIR/dbview" run dev -- -p 3014 > "$TEMP_DIR/dbview.log" 2>&1 &
+PID_DBVIEW=$!
+
 SERVERS_UP=0
 for i in {1..45}; do
   C10=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:3010 || echo "000")
   C11=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:3011/login || echo "000")
   C12=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:3012 || echo "000")
   C13=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:3013/login || echo "000")
-  if [ "$C10" = "200" ] && [ "$C11" = "200" ] && [ "$C12" = "200" ] && [ "$C13" = "200" ]; then
+  C14=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:3014/login || echo "000")
+  if [ "$C10" = "200" ] && [ "$C11" = "200" ] && [ "$C12" = "200" ] && [ "$C13" = "200" ] && [ "$C14" = "200" ]; then
     SERVERS_UP=1
     break
   fi
@@ -272,9 +278,9 @@ for i in {1..45}; do
 done
 
 if [ "$SERVERS_UP" -eq 1 ]; then
-  log_result "V12" "Concurrent dev servers responding on 3010, 3011, 3012, 3013" "PASS" "All 4 servers responded with HTTP 200 OK within 45s."
+  log_result "V12" "Concurrent dev servers responding on 3010, 3011, 3012, 3013, 3014" "PASS" "All 5 servers (including dbview on 3014) responded with HTTP 200 OK within 45s."
 else
-  log_result "V12" "Concurrent dev servers responding on 3010, 3011, 3012, 3013" "FAIL" "Status codes - 3010: $C10, 3011: $C11, 3012: $C12, 3013: $C13"
+  log_result "V12" "Concurrent dev servers responding on 3010, 3011, 3012, 3013, 3014" "FAIL" "Status codes - 3010: $C10, 3011: $C11, 3012: $C12, 3013: $C13, 3014: $C14"
 fi
 
 # -------------------------------------------------------------
@@ -360,10 +366,104 @@ else
 fi
 
 # -------------------------------------------------------------
+# V17. dbview read-only role rejected on write attempt via psql
+# -------------------------------------------------------------
+echo -e "\n>>> Testing V17: dbview read-only role rejected on write attempt via psql..."
+RO_WRITE_ERR=$(psql "$DB_READONLY_CONN" -c "INSERT INTO \"Organization\" (id, name, slug) VALUES ('ro-test', 'ro-test', 'ro-test');" 2>&1 || true)
+if echo "$RO_WRITE_ERR" | grep -iq "permission denied"; then
+  log_result "V17" "mits_readonly role confirmed SELECT-only via psql" "PASS" "Direct INSERT rejected: $(echo "$RO_WRITE_ERR" | grep -i "permission denied" | head -n 1)"
+else
+  log_result "V17" "mits_readonly role confirmed SELECT-only via psql" "FAIL" "Expected 'permission denied', got:\n$RO_WRITE_ERR"
+fi
+
+# -------------------------------------------------------------
+# V18. dbview login rate limiting (429 on 6th failed attempt)
+# -------------------------------------------------------------
+echo -e "\n>>> Testing V18: dbview login rate limiting..."
+RL_SUCCESS=0
+for i in {1..6}; do
+  RL_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://localhost:3014/api/auth/login \
+    -H "Content-Type: application/json" \
+    -H "X-Forwarded-For: 198.51.100.10" \
+    -d '{"email":"intruder@test.com","password":"badpassword"}')
+  if [ "$i" -eq 6 ] && [ "$RL_CODE" = "429" ]; then
+    RL_SUCCESS=1
+  fi
+done
+
+if [ "$RL_SUCCESS" -eq 1 ]; then
+  log_result "V18" "dbview login rate limits after 5 failed attempts (HTTP 429 on 6th)" "PASS" "First 5 requests processed, 6th returned 429 Too Many Requests."
+else
+  log_result "V18" "dbview login rate limiting" "FAIL" "6th attempt returned HTTP $RL_CODE instead of 429."
+fi
+
+# -------------------------------------------------------------
+# V19. dbview authentication with SuperAdmin credentials
+# -------------------------------------------------------------
+echo -e "\n>>> Testing V19: dbview authentication with SuperAdmin credentials..."
+AUTH_RESP=$(curl -s -i -X POST http://localhost:3014/api/auth/login \
+  -H "Content-Type: application/json" \
+  -H "X-Forwarded-For: 198.51.100.20" \
+  -d '{"email":"principal@mits.test","password":"changeme123"}')
+
+AUTH_CODE=$(echo "$AUTH_RESP" | grep -i "^HTTP" | awk '{print $2}')
+DBVIEW_COOKIE=$(echo "$AUTH_RESP" | grep -i "set-cookie:" | grep "dbview_session" | sed -E 's/.*(dbview_session=[^;]+).*/\1/' | tr -d '\r')
+
+if [ "$AUTH_CODE" = "200" ] && [ -n "$DBVIEW_COOKIE" ]; then
+  log_result "V19" "dbview login succeeds with SuperAdmin credentials (200 + dbview_session cookie)" "PASS" "Authenticated as SuperAdmin, received session cookie."
+else
+  log_result "V19" "dbview authentication with SuperAdmin credentials" "FAIL" "Status: $AUTH_CODE, Cookie present: $([ -n "$DBVIEW_COOKIE" ] && echo 'yes' || echo 'no')"
+fi
+
+# -------------------------------------------------------------
+# V20. dbview security regression check across all models/routes
+# -------------------------------------------------------------
+echo -e "\n>>> Testing V20: dbview security regression check across all models/routes..."
+LEAK_FOUND=0
+MODELS_CHECKED=0
+LEAK_LOG=""
+
+ALL_MODELS=$(psql "$DB_CONN" -t -A -c "SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_name != '_prisma_migrations' ORDER BY table_name;")
+
+for m in $ALL_MODELS; do
+  TABLE_HTML=$(curl -s -b "$DBVIEW_COOKIE" "http://localhost:3014/tables/$m")
+  if echo "$TABLE_HTML" | grep -F "passwordHash" >/dev/null 2>&1; then
+    LEAK_FOUND=1
+    LEAK_LOG+="Leak in /tables/$m"$'\n'
+  fi
+  
+  # Check single-record view if records exist
+  FIRST_ID=$(echo "$TABLE_HTML" | grep -oE "/tables/$m/[a-zA-Z0-9_-]+" | head -n 1 | cut -d'/' -f4 || true)
+  if [ -n "$FIRST_ID" ]; then
+    DETAIL_HTML=$(curl -s -b "$DBVIEW_COOKIE" "http://localhost:3014/tables/$m/$FIRST_ID")
+    if echo "$DETAIL_HTML" | grep -F "passwordHash" >/dev/null 2>&1; then
+      LEAK_FOUND=1
+      LEAK_LOG+="Leak in /tables/$m/$FIRST_ID"$'\n'
+    fi
+  fi
+  MODELS_CHECKED=$((MODELS_CHECKED + 1))
+done
+
+# Also check /schema and dashboard
+for extra_path in "/" "/schema"; do
+  EXTRA_HTML=$(curl -s -b "$DBVIEW_COOKIE" "http://localhost:3014$extra_path")
+  if echo "$EXTRA_HTML" | grep -F "passwordHash" >/dev/null 2>&1; then
+    LEAK_FOUND=1
+    LEAK_LOG+="Leak in $extra_path"$'\n'
+  fi
+done
+
+if [ "$LEAK_FOUND" -eq 0 ] && [ "$MODELS_CHECKED" -gt 0 ]; then
+  log_result "V20" "passwordHash never appears in ANY response body across all models/routes" "PASS" "Verified $MODELS_CHECKED models + detail pages + schema: zero occurrences of passwordHash."
+else
+  log_result "V20" "passwordHash security regression check" "FAIL" "passwordHash leaked in:\n$LEAK_LOG"
+fi
+
+# -------------------------------------------------------------
 # Stop servers before removal
 # -------------------------------------------------------------
 echo "Stopping dev servers..."
-for pid in "$PID_A_CLIENT" "$PID_A_ADMIN" "$PID_B_CLIENT" "$PID_B_ADMIN"; do
+for pid in "$PID_A_CLIENT" "$PID_A_ADMIN" "$PID_B_CLIENT" "$PID_B_ADMIN" "$PID_DBVIEW"; do
   if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
     kill -TERM "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
@@ -373,31 +473,32 @@ PID_A_CLIENT=""
 PID_A_ADMIN=""
 PID_B_CLIENT=""
 PID_B_ADMIN=""
+PID_DBVIEW=""
 
 # -------------------------------------------------------------
-# V17. CLI remove cleanly purges audit-e2e-a and audit-e2e-b from DB
+# V21. CLI remove cleanly purges audit-e2e-a and audit-e2e-b from DB
 # -------------------------------------------------------------
-echo -e "\n>>> Testing V17: CLI remove command..."
+echo -e "\n>>> Testing V21: CLI remove command..."
 mits remove audit-e2e-a --yes >/dev/null 2>&1
 mits remove audit-e2e-b --yes >/dev/null 2>&1
 
 CHECK_PURGE=$(psql "$DB_CONN" -t -A -c "SELECT count(*) FROM \"Organization\" WHERE slug IN ('audit-e2e-a', 'audit-e2e-b');")
 if [ "$CHECK_PURGE" = "0" ]; then
-  log_result "V17" "CLI remove cleanly purges organizations from database" "PASS" "DB record count for audit-e2e-a and audit-e2e-b = 0."
+  log_result "V21" "CLI remove cleanly purges organizations from database" "PASS" "DB record count for audit-e2e-a and audit-e2e-b = 0."
 else
-  log_result "V17" "CLI remove cleanly purges organizations" "FAIL" "Lingering records found: $CHECK_PURGE"
+  log_result "V21" "CLI remove cleanly purges organizations" "FAIL" "Lingering records found: $CHECK_PURGE"
 fi
 
 # -------------------------------------------------------------
-# V18. Trap cleanup removes all temp folders, leaves DB clean
+# V22. Trap cleanup removes all temp folders, leaves DB clean
 # -------------------------------------------------------------
-echo -e "\n>>> Testing V18: Verification trap cleanup mechanism..."
+echo -e "\n>>> Testing V22: Verification trap cleanup mechanism..."
 # Verify trap registration and database integrity
 DB_ORGS=$(psql "$DB_CONN" -t -A -c "SELECT count(*) FROM \"Organization\" WHERE slug LIKE 'audit-%';")
 if [ "$DB_ORGS" = "0" ]; then
-  log_result "V18" "Verification lifecycle and trap cleanup integrity verified" "PASS" "No ephemeral audit organizations remain in database."
+  log_result "V22" "Verification lifecycle and trap cleanup integrity verified" "PASS" "No ephemeral audit organizations remain in database."
 else
-  log_result "V18" "Verification lifecycle and trap cleanup integrity" "FAIL" "Lingering audit orgs in DB: $DB_ORGS"
+  log_result "V22" "Verification lifecycle and trap cleanup integrity" "FAIL" "Lingering audit orgs in DB: $DB_ORGS"
 fi
 
 echo -e "\n========================================================"

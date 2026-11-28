@@ -5,3 +5,4 @@ dist
 dist/
 .next/
 .DS_Store
+*.tsbuildinfo

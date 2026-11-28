@@ -166,6 +166,10 @@ export async function createCommand(type: string, name: string, flags: CreateFla
         adminPassword = DEFAULT_ADMIN_PASSWORD
         usedDefaultPassword = true
       }
+    } else if (flags.email || !process.stdin.isTTY) {
+      // Non-interactive path: --password flag omitted -> use default
+      adminPassword = DEFAULT_ADMIN_PASSWORD
+      usedDefaultPassword = true
     } else {
       const ans = await askUntilValid(
         ask,
